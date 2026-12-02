@@ -8,6 +8,7 @@ CREATE TABLE IF NOT EXISTS incidents (
     action_proposed TEXT,
     action_approved INTEGER,
     action_taken TEXT,
+    action_taken_at TEXT,
     post_check_value REAL,
     diagnosis_correct INTEGER,
     resolved_at TEXT

@@ -13,6 +13,7 @@ UPDATABLE_COLUMNS = {
     "action_proposed",
     "action_approved",
     "action_taken",
+    "action_taken_at",
     "post_check_value",
     "diagnosis_correct",
     "resolved_at",
@@ -36,9 +37,17 @@ def get_connection() -> Iterator[sqlite3.Connection]:
         conn.close()
 
 
+# schema.sql 이후에 추가된 컬럼. CREATE TABLE IF NOT EXISTS는 기존 테이블에 컬럼을 붙이지 않으므로 따로 추가한다
+ADDED_INCIDENT_COLUMNS = {"action_taken_at": "TEXT"}
+
+
 def init_db() -> None:
     with get_connection() as conn:
         conn.executescript(SCHEMA_PATH.read_text(encoding="utf-8"))
+        existing = {row["name"] for row in conn.execute("PRAGMA table_info(incidents)")}
+        for column, column_type in ADDED_INCIDENT_COLUMNS.items():
+            if column not in existing:
+                conn.execute(f"ALTER TABLE incidents ADD COLUMN {column} {column_type}")
 
 
 def insert_incident(triggered_at: str, trigger_metric: str, trigger_value: float) -> int:
@@ -93,3 +102,18 @@ def insert_sample(sampled_at: str, metrics: dict[str, float | None]) -> None:
 def get_samples() -> list[sqlite3.Row]:
     with get_connection() as conn:
         return conn.execute("SELECT * FROM metric_samples ORDER BY sampled_at").fetchall()
+
+
+def get_incidents_due_for_post_check(cutoff: str) -> list[sqlite3.Row]:
+    """사용자가 조치했다고 표시한 지 cutoff 이전이고 아직 사후 검증을 안 한 인시던트."""
+    with get_connection() as conn:
+        return conn.execute(
+            "SELECT * FROM incidents WHERE action_taken_at IS NOT NULL AND action_taken_at <= ? "
+            "AND post_check_value IS NULL ORDER BY id",
+            (cutoff,),
+        ).fetchall()
+
+
+def get_all_incidents() -> list[sqlite3.Row]:
+    with get_connection() as conn:
+        return conn.execute("SELECT * FROM incidents ORDER BY id").fetchall()

@@ -1,12 +1,22 @@
 import argparse
 import json
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
-from src.config import ANTHROPIC_API_KEY, POLL_INTERVAL_SECONDS, THRESHOLDS
+from src.config import ANTHROPIC_API_KEY, POLL_INTERVAL_SECONDS, POST_CHECK_DELAY_SECONDS, THRESHOLDS
 from src.collectors import get_collector
 from src.agent.agent_loop import diagnose
-from src.storage.db import init_db, insert_incident, insert_sample, update_incident, get_open_incident
+from src.bot import notify
+from src.bot.messages import build_keyboard, format_incident_alert, format_post_check
+from src.storage.db import (
+    get_incident,
+    get_incidents_due_for_post_check,
+    get_open_incident,
+    init_db,
+    insert_incident,
+    insert_sample,
+    update_incident,
+)
 
 
 def read_metrics(collector) -> dict[str, float | None]:
@@ -92,6 +102,28 @@ def poll_once(collector, streaks: dict[str, int], observe_only: bool = False) ->
         incident_id = insert_incident(now, metric, value)
         print(f"[incident #{incident_id}] {metric}={value} at {now}")
         run_diagnosis(collector, incident_id, metric, value)
+        notify_incident(incident_id)
+
+    run_post_checks(metrics)
+
+
+def notify_incident(incident_id: int) -> None:
+    incident = get_incident(incident_id)
+    notify.send(format_incident_alert(incident), build_keyboard(incident))
+
+
+def run_post_checks(metrics: dict[str, float | None]) -> None:
+    """사용자가 '제안대로 조치했음'을 누르고 POST_CHECK_DELAY_SECONDS가 지난 인시던트의 지표를 다시 잰다."""
+    cutoff = (datetime.now(timezone.utc) - timedelta(seconds=POST_CHECK_DELAY_SECONDS)).isoformat()
+    for incident in get_incidents_due_for_post_check(cutoff):
+        metric = incident["trigger_metric"]
+        value = metrics.get(metric)
+        if value is None or metric not in THRESHOLDS:
+            continue
+        update_incident(incident["id"], post_check_value=value)
+        recovered = THRESHOLDS[metric].recovered(value)
+        print(f"[incident #{incident['id']}] 조치 후 {metric}={value} ({'회복' if recovered else '미회복'})")
+        notify.send(format_post_check(get_incident(incident["id"]), recovered))
 
 
 def monitor_loop(observe_only: bool = False) -> None:

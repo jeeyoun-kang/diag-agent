@@ -13,6 +13,8 @@ TELEGRAM_BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "")
 TELEGRAM_CHAT_ID = os.getenv("TELEGRAM_CHAT_ID", "")
 
 POLL_INTERVAL_SECONDS = int(os.getenv("POLL_INTERVAL_SECONDS", 30))
+# 사용자가 "제안대로 조치했음"을 누른 뒤 지표를 다시 재기까지 기다리는 시간
+POST_CHECK_DELAY_SECONDS = int(os.getenv("POST_CHECK_DELAY_SECONDS", 300))
 
 
 @dataclass(frozen=True)
