@@ -12,3 +12,14 @@ CREATE TABLE IF NOT EXISTS incidents (
     diagnosis_correct INTEGER,
     resolved_at TEXT
 );
+
+-- 기준선(평소 상태) 데이터: 매 측정마다 한 줄. 임계값을 데이터 근거로 정하는 데 쓴다
+CREATE TABLE IF NOT EXISTS metric_samples (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    sampled_at TEXT NOT NULL,
+    cpu_percent REAL,
+    memory_available_percent REAL,
+    commit_percent REAL,
+    swap_percent REAL,
+    disk_percent REAL
+);

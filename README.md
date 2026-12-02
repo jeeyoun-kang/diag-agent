@@ -22,13 +22,29 @@ Linux(메인)/Windows(서브) 시스템이 느려지면 AI 에이전트가 도�
 | 도구 | 내용 |
 |---|---|
 | `get_cpu_percent` | 시스템 전체 CPU 사용률 |
-| `get_memory_detail` | 메모리 총량/사용량/사용률 |
+| `get_memory_detail` | 메모리 사용률, 여유 메모리, 스왑, 커밋/커밋 한도 |
+| `get_memory_by_app` | 프로세스 이름별 메모리 합계 (Windows는 앱별 커밋 기여량 포함) |
 | `get_top_processes` | CPU 또는 메모리(`sort_by`) 기준 상위 프로세스 |
 | `get_disk_usage` | 디스크 용량 |
 | `get_disk_io` | 1초간 읽기/쓰기 MB/s, IOPS (Linux는 busy %) |
 | `get_network_summary` | 연결 상태 분포, 연결이 몰린 IP·포트·프로세스, 인터페이스 오류 |
 | `check_service_status` | 서비스 상태 (Linux는 재시작 횟수 포함) |
 | `read_recent_logs` | 최근 시스템 로그 (Linux만, Windows는 미지원 에러 반환) |
+
+### 진단 시작 조건 (임계값)
+
+한 번 튄 값은 무시하고, **열기 기준을 정해진 횟수만큼 연속으로 넘을 때만** 진단한다. 닫기 기준을 따로 둬서 경계선에서 경보가 반복되지 않게 한다(히스테리시스).
+
+| 지표 | 열기 | 닫기 | 연속 횟수 (30초 주기) |
+|---|---|---|---|
+| CPU 사용률 | 90% 이상 | 80% 미만 | 10회 (5분) |
+| 여유 메모리 | 5% 미만 | 8% 이상 | 4회 (2분) |
+| 커밋 / 커밋 한도 | 95% 이상 | 90% 미만 | 4회 (2분) |
+| 디스크 사용률 | 90% 이상 | 85% 미만 | 1회 |
+
+- 메모리는 사용률이 아니라 **여유 메모리**와 **커밋**으로 본다. 사용률은 캐시 때문에 평소에도 높게 나온다.
+- 기본값은 개발 PC(16GB, 평소 여유 메모리 약 10%, 커밋 약 85%) 기준 임시값이다. 기준선 데이터를 모은 뒤 다시 조정한다.
+- 모든 값은 `.env`에서 바꿀 수 있다 (`CPU_OPEN`, `MEM_AVAILABLE_CLOSE`, `COMMIT_SUSTAIN` 등, `.env.example` 참고).
 
 ### 진단 출력
 
@@ -84,7 +100,8 @@ diag-agent/
 ├── data/                        SQLite DB 저장 위치
 ├── src/
 │   ├── config.py                환경변수·임계값·DB경로·OS 판별
-│   ├── main.py                  모니터링 루프 (임계값 초과 → 인시던트 → 진단 → 저장, 정상 복귀 시 resolve)
+│   ├── main.py                  모니터링 루프 (연속 초과 → 인시던트 → 진단 → 저장, 회복 시 resolve / --observe-only)
+│   ├── baseline.py              기준선 리포트 (측정값 분포 → 임계값 근거)
 │   ├── collectors/
 │   │   ├── base.py              SystemCollector 인터페이스 + PsutilCollector 공통 구현
 │   │   ├── linux_collector.py   systemctl/journalctl
@@ -110,10 +127,18 @@ diag-agent/
 cp .env.example .env
 # .env에 ANTHROPIC_API_KEY, TELEGRAM_BOT_TOKEN 채우기
 
-./.venv/Scripts/python.exe -m src.main            # 모니터링 루프
-./.venv/Scripts/python.exe -m src.bot.telegram_bot # 텔레그램 봇
-./.venv/Scripts/python.exe -m pytest              # 테스트
+./.venv/Scripts/python.exe -m src.main                 # 모니터링 루프 (임계값 초과 시 AI 진단)
+./.venv/Scripts/python.exe -m src.main --observe-only  # 기준선 수집: 측정값만 기록, 진단·API 호출 없음
+./.venv/Scripts/python.exe -m src.baseline             # 기준선 리포트: 평소 분포와 임계값 참고값
+./.venv/Scripts/python.exe -m src.bot.telegram_bot      # 텔레그램 봇
+./.venv/Scripts/python.exe -m pytest                   # 테스트
 ```
+
+### 기준선으로 임계값 정하기
+
+1. 평소처럼 PC를 쓰면서 `--observe-only`로 며칠 측정값을 쌓는다 (30초마다 `metric_samples` 테이블에 기록).
+2. `python -m src.baseline`으로 지표별 분포(p1~p99)와 "지금 기준이면 몇 %가 초과했는지"를 본다.
+3. 리포트의 참고값(평소 분포의 바깥쪽 1%/5%)을 보고 `.env`의 `*_OPEN` / `*_CLOSE`를 조정한다.
 
 ## 정량 지표 (AI 활용도 증명 KPI)
 

@@ -76,3 +76,20 @@ def get_open_incident(trigger_metric: str) -> sqlite3.Row | None:
 def get_incident(incident_id: int) -> sqlite3.Row | None:
     with get_connection() as conn:
         return conn.execute("SELECT * FROM incidents WHERE id = ?", (incident_id,)).fetchone()
+
+
+SAMPLE_COLUMNS = ("cpu_percent", "memory_available_percent", "commit_percent", "swap_percent", "disk_percent")
+
+
+def insert_sample(sampled_at: str, metrics: dict[str, float | None]) -> None:
+    with get_connection() as conn:
+        conn.execute(
+            f"INSERT INTO metric_samples (sampled_at, {', '.join(SAMPLE_COLUMNS)}) "
+            f"VALUES (?, {', '.join('?' for _ in SAMPLE_COLUMNS)})",
+            (sampled_at, *(metrics.get(column) for column in SAMPLE_COLUMNS)),
+        )
+
+
+def get_samples() -> list[sqlite3.Row]:
+    with get_connection() as conn:
+        return conn.execute("SELECT * FROM metric_samples ORDER BY sampled_at").fetchall()
