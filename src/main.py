@@ -1,29 +1,21 @@
+import argparse
 import json
 import time
 from datetime import datetime, timezone
 
-from src.config import (
-    ANTHROPIC_API_KEY,
-    CPU_THRESHOLD,
-    MEMORY_THRESHOLD,
-    DISK_THRESHOLD,
-    POLL_INTERVAL_SECONDS,
-)
+from src.config import ANTHROPIC_API_KEY, POLL_INTERVAL_SECONDS, THRESHOLDS
 from src.collectors import get_collector
 from src.agent.agent_loop import diagnose
-from src.storage.db import init_db, insert_incident, update_incident, get_open_incident
-
-THRESHOLDS = {
-    "cpu_percent": CPU_THRESHOLD,
-    "memory_percent": MEMORY_THRESHOLD,
-    "disk_percent": DISK_THRESHOLD,
-}
+from src.storage.db import init_db, insert_incident, insert_sample, update_incident, get_open_incident
 
 
-def read_metrics(collector) -> dict[str, float]:
+def read_metrics(collector) -> dict[str, float | None]:
+    mem = collector.get_memory_detail()
     return {
         "cpu_percent": collector.get_cpu_percent(),
-        "memory_percent": collector.get_memory_detail()["percent"],
+        "memory_available_percent": mem["available_percent"],
+        "commit_percent": mem.get("commit_percent"),
+        "swap_percent": mem.get("swap_percent"),
         "disk_percent": collector.get_disk_usage()["percent"],
     }
 
@@ -33,7 +25,7 @@ def run_diagnosis(collector, incident_id: int, metric: str, value: float) -> Non
         print(f"[incident #{incident_id}] ANTHROPIC_API_KEY 미설정, 진단 건너뜀")
         return
 
-    summary = f"{metric}={value} (임계값 {THRESHOLDS[metric]})"
+    summary = f"{THRESHOLDS[metric].label} {value}% (조건: {THRESHOLDS[metric].describe()})"
     try:
         result = diagnose(collector, summary)
     except Exception as e:  # 진단 실패가 모니터링 루프를 멈추면 안 됨
@@ -60,39 +52,69 @@ def run_diagnosis(collector, incident_id: int, metric: str, value: float) -> Non
     print(f"  조치 제안 [{diagnosis['action']['risk_level']}]: {diagnosis['action']['description']}")
 
 
-def poll_once(collector) -> None:
-    """지표별로 열린 인시던트가 없을 때만 새로 열고, 정상 복귀 시 닫는다."""
-    metrics = read_metrics(collector)
-    any_breach = False
+def poll_once(collector, streaks: dict[str, int], observe_only: bool = False) -> None:
+    """지표별로 연속 초과 횟수를 세어 sustain회를 채우면 인시던트를 열고, close 기준을 회복하면 닫는다.
 
-    for metric, value in metrics.items():
+    streaks는 호출 사이에 유지되는 지표별 연속 초과 횟수다.
+    측정값은 매번 기준선 데이터로 저장하고, observe_only면 인시던트·진단 없이 저장만 한다.
+    """
+    metrics = read_metrics(collector)
+    insert_sample(datetime.now(timezone.utc).isoformat(), metrics)
+    print("[monitor] " + " ".join(f"{m}={v}" for m, v in metrics.items()))
+    if observe_only:
+        return
+
+    for metric, threshold in THRESHOLDS.items():
+        value = metrics.get(metric)
+        if value is None:  # 이 환경에서 측정할 수 없는 지표
+            streaks[metric] = 0
+            continue
+
         now = datetime.now(timezone.utc).isoformat()
         open_incident = get_open_incident(metric)
 
-        if value >= THRESHOLDS[metric]:
-            any_breach = True
-            if open_incident is not None:
-                continue
-            incident_id = insert_incident(now, metric, value)
-            print(f"[incident #{incident_id}] {metric}={value} at {now}")
-            run_diagnosis(collector, incident_id, metric, value)
-        elif open_incident is not None:
-            update_incident(open_incident["id"], resolved_at=now)
-            print(f"[incident #{open_incident['id']}] {metric}={value} 정상 복귀, resolved")
+        if open_incident is not None:
+            if threshold.recovered(value):
+                update_incident(open_incident["id"], resolved_at=now)
+                print(f"[incident #{open_incident['id']}] {metric}={value} 정상 복귀, resolved")
+            continue
 
-    if not any_breach:
-        print("[monitor] ok")
+        if not threshold.breached(value):
+            streaks[metric] = 0
+            continue
+
+        streaks[metric] = streaks.get(metric, 0) + 1
+        if streaks[metric] < threshold.sustain:
+            print(f"[monitor] {metric}={value} 초과 {streaks[metric]}/{threshold.sustain}회")
+            continue
+
+        streaks[metric] = 0
+        incident_id = insert_incident(now, metric, value)
+        print(f"[incident #{incident_id}] {metric}={value} at {now}")
+        run_diagnosis(collector, incident_id, metric, value)
 
 
-def monitor_loop() -> None:
+def monitor_loop(observe_only: bool = False) -> None:
     init_db()
     collector = get_collector()
     print(f"[monitor] started with collector={type(collector).__name__}")
+    if observe_only:
+        print("[monitor] 관찰 모드: 측정값만 기록하고 진단하지 않음 (API 호출 없음)")
+    else:
+        for threshold in THRESHOLDS.values():
+            print(f"[monitor] 진단 조건: {threshold.describe()}")
+    streaks: dict[str, int] = {}
 
     while True:
-        poll_once(collector)
+        poll_once(collector, streaks, observe_only)
         time.sleep(POLL_INTERVAL_SECONDS)
 
 
 if __name__ == "__main__":
-    monitor_loop()
+    parser = argparse.ArgumentParser(description="시스템 지표 모니터링 + AI 진단")
+    parser.add_argument(
+        "--observe-only",
+        action="store_true",
+        help="진단 없이 측정값만 기록한다 (기준선 수집용, API 비용 없음)",
+    )
+    monitor_loop(parser.parse_args().observe_only)

@@ -48,6 +48,33 @@ def top_processes(n: int, sort_by: str = "cpu") -> list[dict]:
     return results[:n]
 
 
+def memory_by_app(n: int = 10) -> list[dict]:
+    """프로세스 이름별로 메모리를 합산해 상위 n개 앱을 반환한다.
+
+    Chrome·VSCode처럼 프로세스를 여러 개 띄우는 앱은 하나씩 보면 작아 보이므로 이름으로 묶는다.
+    rss는 공유 메모리가 프로세스마다 중복 집계돼 합계가 실제보다 커질 수 있다.
+    private_mb(Windows 전용)는 그 앱이 커밋 한도에서 차지하는 양이다.
+    """
+    apps: dict[str, dict] = {}
+    for p in psutil.process_iter(["name", "memory_info"]):
+        mem = p.info["memory_info"]
+        if mem is None:  # 권한 없는 프로세스
+            continue
+        app = apps.setdefault(p.info["name"], {"name": p.info["name"], "process_count": 0, "rss": 0, "private": 0})
+        app["process_count"] += 1
+        app["rss"] += mem.rss
+        app["private"] += getattr(mem, "private", 0)
+
+    has_private = any(app["private"] for app in apps.values())
+    results = []
+    for app in sorted(apps.values(), key=lambda a: a["rss"], reverse=True)[:n]:
+        row = {"name": app["name"], "process_count": app["process_count"], "rss_mb": round(app["rss"] / (1024**2))}
+        if has_private:
+            row["private_mb"] = round(app["private"] / (1024**2))
+        results.append(row)
+    return results
+
+
 def _process_name(pid: int | None) -> str | None:
     if not pid:
         return None
@@ -127,6 +154,10 @@ class SystemCollector(ABC):
         ...
 
     @abstractmethod
+    def get_memory_by_app(self, n: int = 10) -> list[dict]:
+        ...
+
+    @abstractmethod
     def get_disk_usage(self) -> dict:
         ...
 
@@ -157,14 +188,33 @@ class PsutilCollector(SystemCollector):
 
     def get_memory_detail(self) -> dict:
         vm = psutil.virtual_memory()
+        swap = psutil.swap_memory()
         return {
             "total_gb": round(vm.total / (1024**3), 2),
             "used_gb": round(vm.used / (1024**3), 2),
             "percent": vm.percent,
+            # 사용률은 캐시 때문에 평소에도 높게 나오므로, 실제 압박은 "새로 쓸 수 있는 양"으로 본다
+            "available_gb": round(vm.available / (1024**3), 2),
+            "available_percent": round(vm.available / vm.total * 100, 1),
+            "swap_used_gb": round(swap.used / (1024**3), 2),
+            "swap_total_gb": round(swap.total / (1024**3), 2),
+            "swap_percent": swap.percent,
+            **self.commit_info(),
         }
+
+    @abstractmethod
+    def commit_info(self) -> dict:
+        """커밋(프로그램들이 예약한 메모리)과 한도. 키: commit_gb, commit_limit_gb, commit_percent.
+
+        한도가 실제로 강제되지 않는 환경이면 commit_percent는 None.
+        """
+        ...
 
     def get_top_processes(self, n: int = 5, sort_by: str = "cpu") -> list[dict]:
         return top_processes(n, sort_by)
+
+    def get_memory_by_app(self, n: int = 10) -> list[dict]:
+        return memory_by_app(n)
 
     def get_disk_usage(self) -> dict:
         usage = psutil.disk_usage(self.DISK_PATH)

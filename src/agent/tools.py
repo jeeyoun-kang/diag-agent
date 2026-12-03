@@ -8,7 +8,11 @@ TOOL_DEFINITIONS = [
     },
     {
         "name": "get_memory_detail",
-        "description": "메모리 총량/사용량/사용률을 조회한다.",
+        "description": (
+            "메모리 상태를 조회한다: 총량/사용량/사용률, 여유 메모리(available), 스왑(페이지파일) 사용량, "
+            "커밋(프로그램들이 예약한 메모리)과 커밋 한도. 사용률은 캐시 때문에 평소에도 높을 수 있으므로 "
+            "실제 압박 여부는 여유 메모리·스왑·커밋 비율로 판단하라. commit_percent가 null이면 한도가 강제되지 않는 환경이다."
+        ),
         "input_schema": {"type": "object", "properties": {}},
     },
     {
@@ -29,6 +33,19 @@ TOOL_DEFINITIONS = [
                     "description": "정렬 기준 (기본 cpu)",
                 },
             },
+        },
+    },
+    {
+        "name": "get_memory_by_app",
+        "description": (
+            "프로세스 이름별로 메모리를 합산해 상위 N개 앱을 조회한다 (예: chrome.exe 26개 프로세스를 하나로). "
+            "메모리 문제에서 '어떤 앱이 얼마나' 쓰는지 볼 때 get_top_processes보다 먼저 쓰라. "
+            "rss_mb는 공유 메모리가 중복 집계돼 합계가 실제 램보다 클 수 있다. "
+            "private_mb(Windows)는 그 앱이 커밋 한도에서 차지하는 양이다."
+        ),
+        "input_schema": {
+            "type": "object",
+            "properties": {"n": {"type": "integer", "description": "조회할 앱 수 (기본 10)"}},
         },
     },
     {
@@ -90,6 +107,8 @@ def dispatch_tool_call(collector: SystemCollector, name: str, tool_input: dict):
         return collector.get_memory_detail()
     if name == "get_top_processes":
         return collector.get_top_processes(tool_input.get("n", 5), tool_input.get("sort_by", "cpu"))
+    if name == "get_memory_by_app":
+        return collector.get_memory_by_app(tool_input.get("n", 10))
     if name == "get_disk_usage":
         return collector.get_disk_usage()
     if name == "get_disk_io":

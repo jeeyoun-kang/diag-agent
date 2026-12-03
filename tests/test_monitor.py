@@ -3,18 +3,19 @@ import json
 import pytest
 
 from src import main
+from src.config import Threshold
 from src.storage import db
 
 
 class FakeCollector:
-    def __init__(self, cpu=10.0, memory=10.0, disk=10.0):
-        self.cpu, self.memory, self.disk = cpu, memory, disk
+    def __init__(self, cpu=10.0, available=50.0, commit=50.0, disk=10.0):
+        self.cpu, self.available, self.commit, self.disk = cpu, available, commit, disk
 
     def get_cpu_percent(self):
         return self.cpu
 
     def get_memory_detail(self):
-        return {"percent": self.memory}
+        return {"available_percent": self.available, "commit_percent": self.commit}
 
     def get_disk_usage(self):
         return {"percent": self.disk}
@@ -27,6 +28,21 @@ SAMPLE_DIAGNOSIS = {
     "confidence": "high",
     "action": {"description": "stress 프로세스 종료", "risk_level": "high"},
 }
+
+
+def make_thresholds(cpu_sustain=1):
+    # 기본값(.env/config)과 무관하게 동작을 검증하도록 테스트용 임계값을 고정한다
+    return {
+        "cpu_percent": Threshold("CPU", "above", 90, 80, cpu_sustain),
+        "memory_available_percent": Threshold("여유 메모리", "below", 5, 8, 1),
+        "commit_percent": Threshold("커밋", "above", 95, 90, 1),
+        "disk_percent": Threshold("디스크", "above", 90, 85, 1),
+    }
+
+
+@pytest.fixture(autouse=True)
+def thresholds(monkeypatch):
+    monkeypatch.setattr(main, "THRESHOLDS", make_thresholds())
 
 
 @pytest.fixture
@@ -53,8 +69,20 @@ def fake_diagnose(monkeypatch):
     return calls
 
 
+def poll(collector, streaks=None, times=1):
+    streaks = {} if streaks is None else streaks
+    for _ in range(times):
+        main.poll_once(collector, streaks)
+    return streaks
+
+
+def incident_count():
+    with db.get_connection() as conn:
+        return conn.execute("SELECT COUNT(*) FROM incidents").fetchone()[0]
+
+
 def test_breach_opens_incident_and_stores_diagnosis(temp_db, fake_diagnose):
-    main.poll_once(FakeCollector(cpu=99.0))
+    poll(FakeCollector(cpu=99.0))
 
     incident = db.get_open_incident("cpu_percent")
     assert incident["trigger_value"] == 99.0
@@ -62,32 +90,88 @@ def test_breach_opens_incident_and_stores_diagnosis(temp_db, fake_diagnose):
     assert json.loads(incident["action_proposed"]) == SAMPLE_DIAGNOSIS["action"]
     assert json.loads(incident["tool_calls_json"])[0]["tool"] == "get_cpu_percent"
     assert len(fake_diagnose) == 1
+    assert "CPU 99.0%" in fake_diagnose[0]
 
 
 def test_sustained_breach_does_not_duplicate(temp_db, fake_diagnose):
-    collector = FakeCollector(cpu=99.0)
-    for _ in range(3):
-        main.poll_once(collector)
+    poll(FakeCollector(cpu=99.0), times=3)
 
     assert len(fake_diagnose) == 1
-    with db.get_connection() as conn:
-        assert conn.execute("SELECT COUNT(*) FROM incidents").fetchone()[0] == 1
+    assert incident_count() == 1
+
+
+def test_brief_spike_below_sustain_is_ignored(temp_db, fake_diagnose, monkeypatch):
+    monkeypatch.setattr(main, "THRESHOLDS", make_thresholds(cpu_sustain=3))
+    collector = FakeCollector(cpu=99.0)
+    streaks = poll(collector, times=2)
+
+    assert incident_count() == 0
+    assert streaks["cpu_percent"] == 2
+
+    poll(collector, streaks)
+    assert incident_count() == 1
+    assert len(fake_diagnose) == 1
+
+
+def test_dip_resets_streak(temp_db, fake_diagnose, monkeypatch):
+    monkeypatch.setattr(main, "THRESHOLDS", make_thresholds(cpu_sustain=3))
+    collector = FakeCollector(cpu=99.0)
+    streaks = poll(collector, times=2)
+
+    collector.cpu = 50.0
+    poll(collector, streaks)
+    collector.cpu = 99.0
+    poll(collector, streaks, times=2)
+
+    assert incident_count() == 0
+    assert streaks["cpu_percent"] == 2
+
+
+def test_value_between_close_and_open_keeps_incident_open(temp_db, fake_diagnose):
+    collector = FakeCollector(cpu=99.0)
+    streaks = poll(collector)
+
+    collector.cpu = 85.0  # close(80) <= 85 < open(90): 히스테리시스 구간
+    poll(collector, streaks, times=3)
+
+    assert db.get_open_incident("cpu_percent") is not None
+    assert len(fake_diagnose) == 1
 
 
 def test_recovery_resolves_then_new_breach_reopens(temp_db, fake_diagnose):
     collector = FakeCollector(cpu=99.0)
-    main.poll_once(collector)
+    streaks = poll(collector)
     first_id = db.get_open_incident("cpu_percent")["id"]
 
     collector.cpu = 20.0
-    main.poll_once(collector)
+    poll(collector, streaks)
     assert db.get_open_incident("cpu_percent") is None
     assert db.get_incident(first_id)["resolved_at"] is not None
 
     collector.cpu = 95.0
-    main.poll_once(collector)
+    poll(collector, streaks)
     assert db.get_open_incident("cpu_percent")["id"] != first_id
     assert len(fake_diagnose) == 2
+
+
+def test_low_available_memory_opens_and_recovery_closes(temp_db, fake_diagnose):
+    collector = FakeCollector(available=3.0)
+    streaks = poll(collector)
+    assert db.get_open_incident("memory_available_percent")["trigger_value"] == 3.0
+
+    collector.available = 6.0  # open(5) <= 6 < close(8): 아직 회복 아님
+    poll(collector, streaks)
+    assert db.get_open_incident("memory_available_percent") is not None
+
+    collector.available = 9.0
+    poll(collector, streaks)
+    assert db.get_open_incident("memory_available_percent") is None
+
+
+def test_unmeasurable_metric_is_skipped(temp_db, fake_diagnose):
+    poll(FakeCollector(commit=None))
+
+    assert incident_count() == 0
 
 
 def test_diagnosis_failure_keeps_incident(temp_db, monkeypatch):
@@ -97,9 +181,9 @@ def test_diagnosis_failure_keeps_incident(temp_db, monkeypatch):
     monkeypatch.setattr(main, "ANTHROPIC_API_KEY", "test-key")
     monkeypatch.setattr(main, "diagnose", _boom)
 
-    main.poll_once(FakeCollector(memory=95.0))
+    poll(FakeCollector(available=2.0))
 
-    incident = db.get_open_incident("memory_percent")
+    incident = db.get_open_incident("memory_available_percent")
     assert incident is not None
     assert incident["diagnosis"] is None
 
@@ -108,7 +192,7 @@ def test_missing_api_key_skips_diagnosis(temp_db, monkeypatch):
     monkeypatch.setattr(main, "ANTHROPIC_API_KEY", "")
     monkeypatch.setattr(main, "diagnose", lambda *_: pytest.fail("diagnose should not be called"))
 
-    main.poll_once(FakeCollector(disk=99.0))
+    poll(FakeCollector(disk=99.0))
 
     assert db.get_open_incident("disk_percent")["diagnosis"] is None
 
@@ -127,7 +211,7 @@ def test_incomplete_diagnosis_keeps_tool_calls_only(temp_db, monkeypatch):
         lambda *_: {"status": "max_steps", "result": None, "tool_calls": [{"tool": "get_cpu_percent"}]},
     )
 
-    main.poll_once(FakeCollector(cpu=99.0))
+    poll(FakeCollector(cpu=99.0))
 
     incident = db.get_open_incident("cpu_percent")
     assert incident["diagnosis"] is None
@@ -142,3 +226,23 @@ def test_connections_are_closed_after_use(temp_db):
     db.get_incident(incident_id)
 
     db.DB_PATH.unlink()
+
+
+@pytest.mark.parametrize(
+    "direction, value, breached, recovered",
+    [
+        ("above", 90, True, False),  # open 경계 포함
+        ("above", 85, False, False),  # 히스테리시스 구간
+        ("above", 79, False, True),
+        ("below", 4.9, True, False),
+        ("below", 6, False, False),
+        ("below", 8, False, True),  # close 경계 포함
+    ],
+)
+def test_threshold_directions(direction, value, breached, recovered):
+    threshold = (
+        Threshold("x", "above", 90, 80, 1) if direction == "above" else Threshold("x", "below", 5, 8, 1)
+    )
+
+    assert threshold.breached(value) is breached
+    assert threshold.recovered(value) is recovered
