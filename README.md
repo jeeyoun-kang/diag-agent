@@ -60,6 +60,22 @@ Linux(메인)/Windows(서브) 시스템이 느려지면 AI 에이전트가 도�
 
 조치는 **제안만** 한다 (`action_proposed`에 저장). 실행 경로는 없다.
 
+### 텔레그램 알림과 정확도 추적 (Phase 3)
+
+진단이 끝나면 텔레그램으로 원인·근거·조치 제안을 보내고, 버튼으로 사람의 판정을 받는다.
+
+| 버튼 | 기록 | 지표 |
+|---|---|---|
+| ✅ 진단 맞음 / ❌ 진단 틀림 | `diagnosis_correct` = 1 / 0 (다시 눌러 바꿀 수 있음) | 진단 정확도 |
+| 🛠 제안대로 조치했음 | `action_taken_at` (사용자가 직접 조치) | 조치 건수 |
+| (자동) 조치 후 5분 | 모니터링 루프가 지표를 다시 재서 `post_check_value` 기록 + 결과 알림 | 조치 후 회복률 |
+
+- `/stats`: 진단 정확도(사용자 판정), 조치 후 회복률, 진단 비용(1건 평균·누적)
+- 인시던트마다 API 호출 수와 입력/출력 토큰을 저장한다 (`api_calls`, `input_tokens`, `output_tokens`). 진단이 실패해도 이미 쓴 토큰은 기록한다. 비용 단가는 `.env`의 `PRICE_*_PER_MTOK`
+- **API 비용은 인시던트가 열릴 때의 AI 진단에서만 발생한다.** 측정, 기준선 기록, 사후 검증, 텔레그램 알림·봇은 Claude API를 쓰지 않는다
+- 조치 후 "회복됨"은 평소 오르내림일 수도 있다 (개발 PC 여유 메모리는 평소 8.5~10.7% 사이를 오감). 조치 효과 판정은 기준선 변동 폭과 비교해야 한다 → Phase 3.5
+- 봇은 `.env`의 `TELEGRAM_CHAT_ID` 채팅에서 온 버튼·명령만 처리한다.
+
 ## 아키텍처
 
 ```
@@ -113,7 +129,9 @@ diag-agent/
 │   │   ├── tools.py             Claude tool 정의 + dispatcher
 │   │   └── agent_loop.py        멀티스텝 진단 루프 (tool_use 반복, 구조화 출력, 토큰 사용량 집계)
 │   └── bot/
-│       └── telegram_bot.py      텔레그램 봇 (핑퐁/승인 게이팅)
+│       ├── messages.py          알림 문구·버튼·피드백 처리·통계 (텔레그램과 분리)
+│       ├── notify.py            모니터링 루프에서 메시지 전송
+│       └── telegram_bot.py      버튼 응답, /start, /stats
 └── tests/
     ├── test_collectors.py       실제 수집값 + systemctl 출력 파싱
     ├── test_tools.py            도구 정의 ↔ dispatcher 일치
@@ -133,6 +151,12 @@ cp .env.example .env
 ./.venv/Scripts/python.exe -m src.bot.telegram_bot      # 텔레그램 봇
 ./.venv/Scripts/python.exe -m pytest                   # 테스트
 ```
+
+### 텔레그램 연결하기
+
+1. 텔레그램에서 **@BotFather** → `/newbot` → 봇 이름을 정하면 토큰이 나온다. `.env`의 `TELEGRAM_BOT_TOKEN`에 넣는다.
+2. `python -m src.bot.telegram_bot`을 실행하고, 만든 봇에게 `/start`를 보내면 채팅 ID를 알려준다. `.env`의 `TELEGRAM_CHAT_ID`에 넣고 봇을 다시 실행한다.
+3. 모니터링 루프(`python -m src.main`)와 봇을 **각각 다른 터미널에서** 실행한다. 루프는 알림을 보내고, 봇은 버튼을 처리한다.
 
 ### 기준선으로 임계값 정하기
 
@@ -158,6 +182,9 @@ cp .env.example .env
   - 실측 1회 (Windows, 메모리 91%): 도구 4회 호출, 29.5초, 약 $0.035 (claude-sonnet-5)
   - 남은 것: Linux 실환경 검증, `main.py` 루프 전체 실측, 앱별 메모리 합계·스왑 정보 도구, 임계값 기준 재설계
 - [ ] **Phase 3 — 텔레그램 + 정확도 추적** ★정량화: 승인 게이팅, 사후 검증 루프
+  - 구현 완료: 진단 알림, 맞음/틀림 피드백, "제안대로 조치했음" 후 사후 검증, `/stats`
+  - 실제 텔레그램 검증 완료 (2026-12-03): 실측 진단 → 알림 → 버튼 → 사후 검증
+  - 진단 비용 기록 (토큰 사용량 → `/stats` 평균·누적 비용)
 - [ ] **Phase 3.5 — 평가 계층** ★★진짜 차별점: 3계층 평가(최종답변·궤적·컴포넌트), 트레이싱, 골든 데이터셋
 - [ ] **Phase 4 — 고도화 + 대시보드**: RAG-lite 재발 탐지, LLM-as-a-Judge, Streamlit 대시보드
 

@@ -13,6 +13,11 @@ TELEGRAM_BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "")
 TELEGRAM_CHAT_ID = os.getenv("TELEGRAM_CHAT_ID", "")
 
 POLL_INTERVAL_SECONDS = int(os.getenv("POLL_INTERVAL_SECONDS", 30))
+# 진단 비용 계산용 단가 (USD / 100만 토큰). 기본값은 claude-sonnet-5 공시 가격
+PRICE_INPUT_PER_MTOK = float(os.getenv("PRICE_INPUT_PER_MTOK", 2.0))
+PRICE_OUTPUT_PER_MTOK = float(os.getenv("PRICE_OUTPUT_PER_MTOK", 10.0))
+# 사용자가 "제안대로 조치했음"을 누른 뒤 지표를 다시 재기까지 기다리는 시간
+POST_CHECK_DELAY_SECONDS = int(os.getenv("POST_CHECK_DELAY_SECONDS", 300))
 
 
 @dataclass(frozen=True)

@@ -246,3 +246,19 @@ def test_threshold_directions(direction, value, breached, recovered):
 
     assert threshold.breached(value) is breached
     assert threshold.recovered(value) is recovered
+
+
+USAGE = {"api_calls": 4, "input_tokens": 9260, "output_tokens": 1630}
+
+
+@pytest.mark.parametrize("status, result", [("ok", SAMPLE_DIAGNOSIS), ("max_steps", None)])
+def test_token_usage_is_stored_even_when_diagnosis_fails(temp_db, monkeypatch, status, result):
+    monkeypatch.setattr(main, "ANTHROPIC_API_KEY", "test-key")
+    monkeypatch.setattr(
+        main, "diagnose", lambda *_: {"status": status, "result": result, "tool_calls": [], "usage": USAGE}
+    )
+
+    poll(FakeCollector(cpu=99.0))
+
+    incident = db.get_open_incident("cpu_percent")
+    assert (incident["api_calls"], incident["input_tokens"], incident["output_tokens"]) == (4, 9260, 1630)
