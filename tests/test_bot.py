@@ -185,6 +185,8 @@ def test_stats_accuracy_and_recovery(temp_db):
         "applied": 2,
         "post_checked": 2,
         "recovered": 1,
+        "costed": 0,
+        "total_cost_usd": 0,
     }
     text = messages.format_stats(stats)
     assert "진단 정확도 (사용자 판정): 67% (2/3)" in text
@@ -192,7 +194,25 @@ def test_stats_accuracy_and_recovery(temp_db):
 
 
 def test_stats_without_data(temp_db):
-    assert "아직 데이터 없음" in messages.format_stats(messages.compute_stats([]))
+    text = messages.format_stats(messages.compute_stats([]))
+
+    assert "진단 정확도 (사용자 판정): 아직 데이터 없음" in text
+    assert "진단 비용: 아직 데이터 없음" in text
+
+
+def test_stats_cost_from_token_usage(temp_db, monkeypatch):
+    monkeypatch.setattr(messages, "PRICE_INPUT_PER_MTOK", 2.0)
+    monkeypatch.setattr(messages, "PRICE_OUTPUT_PER_MTOK", 10.0)
+    a, b = diagnosed_incident(), diagnosed_incident()
+    db.insert_incident(NOW, "cpu_percent", 99.0)  # 토큰 기록 없음 -> 비용 계산에서 제외
+    db.update_incident(a, api_calls=4, input_tokens=9260, output_tokens=1630)  # $0.03482
+    db.update_incident(b, api_calls=3, input_tokens=5000, output_tokens=1000)  # $0.0200
+
+    stats = messages.compute_stats(db.get_all_incidents())
+
+    assert stats["costed"] == 2
+    assert stats["total_cost_usd"] == pytest.approx(0.05482)
+    assert "진단 비용: 1건 평균 $0.027, 누적 $0.055 (2건)" in messages.format_stats(stats)
 
 
 # --- DB 마이그레이션 / 전송 ---
@@ -286,3 +306,31 @@ def test_button_from_configured_chat_updates_db_and_markup(temp_db, monkeypatch)
     assert db.get_incident(incident_id)["diagnosis_correct"] == 1
     first_button = update.callback_query.markups[0].inline_keyboard[0][0]
     assert first_button.text == "✔ ✅ 진단 맞음"
+
+
+def test_new_event_loop_retries_on_os_error(monkeypatch):
+    real = notify.asyncio.new_event_loop
+    failures = [OSError(10014, "socketpair failed")] * 3
+
+    def flaky():
+        if failures:
+            raise failures.pop()
+        return real()
+
+    monkeypatch.setattr(notify.asyncio, "new_event_loop", flaky)
+    monkeypatch.setattr(notify.time, "sleep", lambda _: None)
+
+    loop = notify.new_event_loop()
+    loop.close()
+    assert failures == []
+
+
+def test_new_event_loop_gives_up_after_attempts(monkeypatch):
+    def always_fail():
+        raise OSError(10014, "socketpair failed")
+
+    monkeypatch.setattr(notify.asyncio, "new_event_loop", always_fail)
+    monkeypatch.setattr(notify.time, "sleep", lambda _: None)
+
+    with pytest.raises(OSError):
+        notify.new_event_loop(attempts=3)

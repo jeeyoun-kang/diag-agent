@@ -2,6 +2,7 @@
 
     python -m src.bot.telegram_bot
 """
+import asyncio
 from datetime import datetime, timezone
 
 from telegram import Update
@@ -9,7 +10,7 @@ from telegram.ext import Application, CallbackQueryHandler, CommandHandler, Cont
 
 from src.config import TELEGRAM_BOT_TOKEN, TELEGRAM_CHAT_ID
 from src.bot.messages import apply_callback, build_keyboard, compute_stats, format_stats
-from src.bot.notify import to_markup
+from src.bot.notify import new_event_loop, to_markup
 from src.storage.db import get_all_incidents, init_db
 
 
@@ -61,6 +62,8 @@ def run_polling() -> None:
     if not TELEGRAM_BOT_TOKEN:
         raise SystemExit(".env에 TELEGRAM_BOT_TOKEN을 먼저 설정하세요 (BotFather에서 발급).")
     init_db()
+    # run_polling은 현재 루프가 없으면 직접 만드는데, 그 과정이 이 PC에서 가끔 실패해 재시도 버전을 미리 넣어 둔다
+    asyncio.set_event_loop(new_event_loop())
     build_app().run_polling()
 
 

@@ -4,7 +4,7 @@
 """
 import json
 
-from src.config import POST_CHECK_DELAY_SECONDS, THRESHOLDS
+from src.config import PRICE_INPUT_PER_MTOK, PRICE_OUTPUT_PER_MTOK, POST_CHECK_DELAY_SECONDS, THRESHOLDS
 from src.storage.db import get_incident, update_incident
 
 # 콜백 데이터: "<action>:<incident_id>" (텔레그램 제한 64바이트)
@@ -92,6 +92,14 @@ def format_post_check(incident, recovered: bool) -> str:
     )
 
 
+def diagnosis_cost_usd(incident) -> float | None:
+    if incident["input_tokens"] is None:
+        return None
+    return (
+        incident["input_tokens"] * PRICE_INPUT_PER_MTOK + (incident["output_tokens"] or 0) * PRICE_OUTPUT_PER_MTOK
+    ) / 1_000_000
+
+
 def compute_stats(incidents) -> dict:
     diagnosed = [i for i in incidents if i["diagnosis"]]
     rated = [i for i in diagnosed if i["diagnosis_correct"] is not None]
@@ -101,6 +109,7 @@ def compute_stats(incidents) -> dict:
         for i in checked
         if i["trigger_metric"] in THRESHOLDS and THRESHOLDS[i["trigger_metric"]].recovered(i["post_check_value"])
     ]
+    costs = [c for c in (diagnosis_cost_usd(i) for i in incidents) if c is not None]
     return {
         "incidents": len(incidents),
         "diagnosed": len(diagnosed),
@@ -109,6 +118,8 @@ def compute_stats(incidents) -> dict:
         "applied": sum(bool(i["action_taken_at"]) for i in incidents),
         "post_checked": len(checked),
         "recovered": len(recovered),
+        "costed": len(costs),
+        "total_cost_usd": sum(costs),
     }
 
 
@@ -123,5 +134,11 @@ def format_stats(stats: dict) -> str:
             f"진단 정확도 (사용자 판정): {ratio(stats['correct'], stats['rated'])}",
             f"제안대로 조치: {stats['applied']}건",
             f"조치 후 회복률: {ratio(stats['recovered'], stats['post_checked'])}",
+            (
+                f"진단 비용: 1건 평균 ${stats['total_cost_usd'] / stats['costed']:.3f}, "
+                f"누적 ${stats['total_cost_usd']:.3f} ({stats['costed']}건)"
+                if stats["costed"]
+                else "진단 비용: 아직 데이터 없음"
+            ),
         ]
     )

@@ -17,6 +17,9 @@ UPDATABLE_COLUMNS = {
     "post_check_value",
     "diagnosis_correct",
     "resolved_at",
+    "api_calls",
+    "input_tokens",
+    "output_tokens",
 }
 
 
@@ -38,7 +41,12 @@ def get_connection() -> Iterator[sqlite3.Connection]:
 
 
 # schema.sql 이후에 추가된 컬럼. CREATE TABLE IF NOT EXISTS는 기존 테이블에 컬럼을 붙이지 않으므로 따로 추가한다
-ADDED_INCIDENT_COLUMNS = {"action_taken_at": "TEXT"}
+ADDED_INCIDENT_COLUMNS = {
+    "action_taken_at": "TEXT",
+    "api_calls": "INTEGER",
+    "input_tokens": "INTEGER",
+    "output_tokens": "INTEGER",
+}
 
 
 def init_db() -> None:

@@ -42,7 +42,14 @@ def run_diagnosis(collector, incident_id: int, metric: str, value: float) -> Non
         print(f"[incident #{incident_id}] 진단 실패: {type(e).__name__}: {e}")
         return
 
-    fields = {"tool_calls_json": json.dumps(result["tool_calls"], ensure_ascii=False, default=str)}
+    usage = result.get("usage") or {}
+    fields = {
+        "tool_calls_json": json.dumps(result["tool_calls"], ensure_ascii=False, default=str),
+        # 진단이 실패해도 이미 쓴 토큰은 기록한다
+        "api_calls": usage.get("api_calls"),
+        "input_tokens": usage.get("input_tokens"),
+        "output_tokens": usage.get("output_tokens"),
+    }
     steps = len(result["tool_calls"])
 
     if result["status"] != "ok":
